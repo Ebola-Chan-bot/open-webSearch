@@ -1,20 +1,7 @@
 import axios from 'axios';
 import { buildAxiosRequestOptions } from '../../utils/httpRequest.js';
 
-// Avoid the GitHub README API here because anonymous API requests in this
-// environment hit rate limits quickly; raw URLs are more stable for this tool.
-const README_CANDIDATES = [
-    'README.md',
-    'README.mdx',
-    'README.markdown',
-    'README',
-    'README.txt',
-    'readme.md',
-    'readme.mdx',
-    'readme.markdown',
-    'readme',
-    'readme.txt'
-];
+const README_FILE_PATTERN = /^readme(?:\.(?:mdx?|markdown|txt))?$/i;
 
 /**
  * GitHub README Fetcher - Extract repo info from URLs and fetch README content
@@ -56,6 +43,42 @@ function extractOwnerAndRepo(url: string): { owner: string; repo: string } | nul
     }
 }
 
+async function findReadmeFiles(owner: string, repo: string): Promise<string[] | null> {
+    const contentsUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents`;
+
+    try {
+        const response = await axios.get(contentsUrl, {
+            ...buildAxiosRequestOptions({
+                headers: {
+                    'User-Agent': 'GitHub-README-Fetcher/1.0',
+                    'Accept': 'application/vnd.github+json'
+                },
+                trustedStaticHost: true,
+                timeout: 10000,
+                responseType: 'json',
+                validateStatus: (status) => status === 200 || status === 404
+            })
+        });
+
+        if (response.status === 404) {
+            return [];
+        }
+        if (!Array.isArray(response.data)) {
+            console.warn(`Invalid root contents for ${owner}/${repo}`);
+            return null;
+        }
+
+        return response.data
+            .filter((entry) => entry?.type === 'file' && typeof entry?.name === 'string' && README_FILE_PATTERN.test(entry.name))
+            .map((entry) => entry.name)
+            .sort((left, right) => left.toLowerCase().localeCompare(right.toLowerCase()) || left.localeCompare(right));
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(`Failed to list root contents for ${owner}/${repo}: ${message}`);
+        return null;
+    }
+}
+
 /**
  * Fetch README content from GitHub repository raw URLs
  * @param owner Repository owner (username or org)
@@ -68,10 +91,14 @@ async function fetchReadme(owner: string, repo: string): Promise<string | null> 
         return null;
     }
 
+    const readmeFiles = await findReadmeFiles(owner, repo);
+    if (readmeFiles === null) {
+        return null;
+    }
     let sawFetchFailure = false;
 
-    for (const readmeFile of README_CANDIDATES) {
-        const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/HEAD/${readmeFile}`;
+    for (const readmeFile of readmeFiles) {
+        const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/HEAD/${encodeURIComponent(readmeFile)}`;
 
         try {
             console.error(`Fetching README from: ${rawUrl}`);
